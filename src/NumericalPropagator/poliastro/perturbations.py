@@ -34,15 +34,23 @@ def J2_perturbation(t0, state, k, J2, R):
     Howard Curtis, (12.30)
 
     """
-    r_vec = state[:3]
-    r = norm(r_vec)
+    x, y, z = state[:3]
+    r = norm( state[:3] )
+    # Factor: - (3/2) * J2 * mu * R^2 / r^5
+    factor = -1.5 * J2 * k * (R**2) / (r**5)
+    z_r_sq = (z / r) ** 2
+    ax = factor * x * (5.0 * z_r_sq - 1.0)
+    ay = factor * y * (5.0 * z_r_sq - 1.0)
+    az = factor * z * (5.0 * z_r_sq - 3.0)
+    return np.array([ax, ay, az])
 
-    factor = (3.0 / 2.0) * k * J2 * (R**2) / (r**5)
-
-    a_x = 5.0 * r_vec[2] ** 2 / r**2 - 1
-    a_y = 5.0 * r_vec[2] ** 2 / r**2 - 1
-    a_z = 5.0 * r_vec[2] ** 2 / r**2 - 3
-    return np.array([a_x, a_y, a_z]) * r_vec * factor
+    #r_vec = state[:3]
+    #r = norm(r_vec)
+    #factor = (3.0 / 2.0) * k * J2 * (R**2) / (r**5)
+    #a_x = 5.0 * r_vec[2] ** 2 / r**2 - 1
+    #a_y = 5.0 * r_vec[2] ** 2 / r**2 - 1
+    #a_z = 5.0 * r_vec[2] ** 2 / r**2 - 3
+    #return np.array([a_x, a_y, a_z]) * r_vec * factor
 
 
 @jit

@@ -22,9 +22,9 @@ from NumericalPropagator import body_position
 #WdivcC = Wdivc_sun.to_value( u.kg * u.km / u.s**2)
 #rho0C  = rho0_earth.to(u.kg / u.km**3).value
 #H0C    = H0_earth.to(u.km).value  # km
-J2     = 0.00108263
+J2     = 0.00108262668 
 J3     = -2.5326613168e-06
-EarthK = 398600.44180000003
+EarthK = 398600.4418
 EarthR = 6378.1366
 MoonK  = 4902.79981
 SunK   = 132712442099.00002
@@ -47,8 +47,6 @@ class perturbations:
         self.twobody    = func_twobody
         self._atime1    = D1
         self._atime2    = D2
-        self._jd1       = self._atime1.jd
-        self._jd2       = self._atime2.jd
         self.moon_cache = None
         self.sun_cache  = None
         self.C_R        = C_R    # only used when SRP is active
@@ -56,6 +54,13 @@ class perturbations:
         self.C_D        = C_D    # for atmo drag
         self.K          = K
         self._buffer    = BUFFER
+        self.set_dates( D1, D2 )
+
+    def set_dates( self, D1, D2 ):
+        self._atime1    = D1
+        self._atime2    = D2
+        self.setSunCache()
+        self.setMoonCache()
 
     @property
     def max_offset( self ):
@@ -66,6 +71,7 @@ class perturbations:
     def clearForces( self ): self.forces.clear()
 
     def clearJ2( self ) : self.forces.pop('j2', None)
+    def clearJ3( self ) : self.forces.pop('j3', None)
     
     def addJ2( self ): self.forces['j2'] = lambda *X: J2_perturbation( *X, J2, EarthR )
     def addJ3( self ): self.forces['j3'] = lambda *X: J3_perturbation( *X, J3, EarthR )
@@ -118,7 +124,7 @@ class perturbations:
         rv = self.twobody( *args , self.K )
         for k in self.forces: 
             # try: rv[3:] += self.forces[k]( *args, self.K )
-            try: rv[3:] += self.forces[k]( args[0], args[1], self.K )
+            try: rv[3:] -= self.forces[k]( args[0], args[1], self.K )
             except Exception as e:
                 print('error with {} {} {}'.format(k,args,e))
                 assert 1 == 2

@@ -12,40 +12,28 @@ import astropy.units as u
 import logging 
 from scipy.integrate import DOP853, solve_ivp
 
-from NumericalPropagator import perturbations
+import NumericalPropagator.perturbations
 
 # -----------------------------------------------------------------------------------------------------
-class propagator( perturbations.perturbations ):   
+class propagator( NumericalPropagator.perturbations.perturbations ):   
     def __init__( self, date1 : datetime = None, date2 : datetime = None ):
         if date1 is None:
             date1 = astropy.time.Time( '2000-1-1' )
         if date2 is None:
             date2 = astropy.time.Time( '2000-1-2' )
-
-        self._d1 = date1
-        self._d2 = date2
         super().__init__( date1, date2 )
-
-   #47         self.AoverM     = AoverM # only used with SRP
-    #48         self.C_D        = C_D    # for atmo drag
-    #49         self.K          = K
-    #50         self._buffer    = BUFFER
-
-    def set_dates( self, D1, D2 ):
-        super().__init__( date1, date2 )
-        return self
 
     def propagate_sv( self, 
                       epoch : astropy.time.Time,
                       sv : np.array, 
                       dates : list[ astropy.time.Time]  ,
                       ):
-        offset_s = ( dates.jd - dates.jd[0] ) * 86400
-        assert all( np.diff(offset_s) > 0 ) 
+        offset_s = ( dates.jd - epoch.jd ) * 86400
+        #assert all( np.diff(offset_s) > 0 ) 
         # make sure we have perturbations in this range
-        if not( dates[0] >= self._d1 and dates[-1] <= self._d2 ):
+        if not( dates[0] >= self._atime1 and dates[-1] <= self._atime2 ):
             logging.info('current perturbations do not cover range, resetting')
-            super().__init__( dates[0] , dates[1] )
+            self.set_dates( dates[0] , dates[1] )
         result = solve_ivp(
                         self,
                         (offset_s[0], offset_s[-1] ),
