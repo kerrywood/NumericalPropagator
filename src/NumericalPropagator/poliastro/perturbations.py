@@ -37,7 +37,7 @@ def J2_perturbation(t0, state, k, J2, R):
     x, y, z = state[:3]
     r = norm( state[:3] )
     # Factor: - (3/2) * J2 * mu * R^2 / r^5
-    factor = -1.5 * J2 * k * (R**2) / (r**5)
+    factor = 1.5 * J2 * k * (R**2) / (r**5)
     z_r_sq = (z / r) ** 2
     ax = factor * x * (5.0 * z_r_sq - 1.0)
     ay = factor * y * (5.0 * z_r_sq - 1.0)

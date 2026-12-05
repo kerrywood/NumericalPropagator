@@ -1,76 +1,110 @@
+import logging
 import numpy as np
 import scipy.interpolate
 import astropy.time
 import astropy.coordinates
 import astropy.units as u
 
+
 # -----------------------------------------------------------------------------------------------------
 class body_position:
-    '''
-    body_interp( astropy.coordinates.get_moon,  jdnow, jdnow+14 )
-    body_interp( astropy.coordinates.get_sun, jdnow, jdnow+14 )
+    """
+    Smooth cubic-spline ephemeris interpolator for third-body perturbations.
 
-    remember that Poliastro calculates perturbations based off the orbit epoch (tofs), so
-    t = 10 is 10 seconds from the orbit epoch
-    you need to calculate the position of perturbations based on the orbit epoch and offsets
+    Evaluates body positions in GCRS (km) relative to an explicit t = 0 reference
+    epoch so that DOP853 sees a C2-continuous forcing function without step-rounding
+    discontinuities.
+    """
 
-    ---> this just makes it more efficient
+    def __init__(
+        self,
+        body_fun: callable,
+        D1: astropy.time.Time,
+        D2: astropy.time.Time,
+        spacing: float = 600.0,
+        epoch: astropy.time.Time = None,
+    ):
+        self._D1 = D1 if isinstance(D1, astropy.time.Time) else astropy.time.Time(D1)
+        self._D2 = D2 if isinstance(D2, astropy.time.Time) else astropy.time.Time(D2)
+        if epoch is None:
+            self._epoch = self._D1
+        else:
+            self._epoch = epoch if isinstance(epoch, astropy.time.Time) else astropy.time.Time(epoch)
 
-    for celestial bodies, we can use an approximation:
-        Lagrange the ephemeris on 10 minute intervals,
-        when requested, cache values on 1 second chunks
-        if the value is in the cache, just return it
-        if not, get it, and cache it.
-    '''
-    def __init__(self, 
-                 body_fun : callable,
-                 D1       : astropy.time.Time,
-                 D2       : astropy.time.Time,
-                 spacing=600):
-        self._D1         = D1
-        self._D2         = D2
-        self._adates     = astropy.time.Time( np.arange( D1.jd, D2.jd, spacing/86400.), format='jd' )
-        eph              = body_fun(self._adates).cartesian.xyz.to_value(u.km).T
-        self.offset_secs =  86400 * (self._adates.jd - self._adates[0].jd) 
-        self.eph         = eph.T
-        self.max_offset  = np.max( self.offset_secs )
-        self.N           = len( self.offset_secs )
-        self.cache       = {}
-        self.hits        = 0
-        self.cache_hits  = 0
-        self.spacing     = spacing
-        self.body_fun    = body_fun
-        self.interp      = scipy.interpolate.interp1d( self.offset_secs, self.eph, assume_sorted=True )
-        #self.interp      = scipy.interpolate.interp1d( self.offset_secs, self.eph, kind='cubic', assume_sorted=True )
-        print('Initialized body_interp: {} total points, {} second spacing, {} max offset, {} function'.format(
-            self.N, self.spacing, self.max_offset, body_fun.__name__))
+        self.spacing = float(spacing)
+        self.body_fun = body_fun
 
-    def __call__( self, sec):
-        if sec > self.max_offset: 
-            print('error with {}, {} is beyond max offset of {}'.format( 
-                self.body_fun.__name__,
-                sec, self.max_offset)  )
-            return 0.0
+        total_span_s = (self._D2 - self._D1).to_value(u.s)
+        if total_span_s <= 0:
+            raise ValueError(f"D2 ({self._D2.isot}) must be strictly after D1 ({self._D1.isot}).")
 
-        # for now, round values to a second... this improves cache hits at the expense of accuracy
-        key = np.round(sec)
-        if key in self.cache: return self.cache[ key ]
-        rv = self.interp( key )
-        self.cache[ key ] = rv
-        return rv
+        # Ensure grid covers at least 4 points (for CubicSpline) and extends past D2
+        n_steps = max(4, int(np.ceil(total_span_s / self.spacing)) + 1)
+        grid_offsets_from_d1 = np.arange(n_steps, dtype=np.float64) * self.spacing
+        self._adates = self._D1 + grid_offsets_from_d1 * u.s
+
+        # Offsets in seconds relative to the propagation epoch (t = 0)
+        self.offset_secs = (self._adates - self._epoch).to_value(u.s)
+        self.min_offset = float(self.offset_secs[0])
+        self.max_offset = float(self.offset_secs[-1])
+        self.N = len(self.offset_secs)
+
+        # Shape: (3, N) in km (GCRS)
+        self.eph = body_fun(self._adates).cartesian.xyz.to_value(u.km)
+
+        # C2-continuous cubic spline avoids 1-second step discontinuities in DOP853
+        self.interp = scipy.interpolate.CubicSpline(
+            self.offset_secs, self.eph, axis=1, extrapolate=False
+        )
+
+        logging.info(
+            "Initialized body_position: %d points, %.1fs spacing, range [%.1f, %.1f]s, func=%s",
+            self.N,
+            self.spacing,
+            self.min_offset,
+            self.max_offset,
+            body_fun.__name__,
+        )
+
+    def __call__(self, sec: float) -> np.ndarray:
+        if sec < self.min_offset or sec > self.max_offset:
+            raise ValueError(
+                f"{self.body_fun.__name__} lookup at t={sec:.3f}s is outside "
+                f"cached range [{self.min_offset:.3f}s, {self.max_offset:.3f}s]."
+            )
+        return self.interp(sec)
 
 
 # -----------------------------------------------------------------------------------------------------
-# old 'get_moon' routines are gone, and replaced with a parameterized function...
-def moon_callable( X ): return astropy.coordinates.get_body('moon', X )
-def sun_callable( X ) : return astropy.coordinates.get_body('sun' , X )
-def get_moon( D1, D2 ) : return body_position( moon_callable, D1, D2 )
-def get_sun( D1, D2 ) : return body_position( sun_callable, D1, D2 )
+def moon_callable(X: astropy.time.Time):
+    return astropy.coordinates.get_body("moon", X)
 
-# -------------------------------------------------------------------------------------------------
-if __name__ == '__main__':
-    import astropy.coordinates
-    import astropy.units as u
+
+def sun_callable(X: astropy.time.Time):
+    return astropy.coordinates.get_body("sun", X)
+
+
+def get_moon(
+    D1: astropy.time.Time,
+    D2: astropy.time.Time,
+    spacing: float = 600.0,
+    epoch: astropy.time.Time = None,
+) -> body_position:
+    return body_position(moon_callable, D1, D2, spacing=spacing, epoch=epoch)
+
+
+def get_sun(
+    D1: astropy.time.Time,
+    D2: astropy.time.Time,
+    spacing: float = 600.0,
+    epoch: astropy.time.Time = None,
+) -> body_position:
+    return body_position(sun_callable, D1, D2, spacing=spacing, epoch=epoch)
+
+
+# -----------------------------------------------------------------------------------------------------
+if __name__ == "__main__":
     ST = astropy.time.Time.now()
-    ET = astropy.time.Time.now() + 1 * u.day
-    moon =get_moon( ST, ET )
+    ET = ST + 1 * u.day
+    moon = get_moon(ST, ET)
+    print("Moon position at t=3600s (km):", moon(3600.0))
