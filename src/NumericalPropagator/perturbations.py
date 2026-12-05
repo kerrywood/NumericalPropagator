@@ -1,5 +1,6 @@
 import logging
 import numpy as np
+from numba import njit
 
 import astropy.time
 import astropy.units as u
@@ -16,17 +17,71 @@ from NumericalPropagator import body_position
 
 # -----------------------------------------------------------------------------------------------------
 # Constants: canonical units are km, kg, and s
-J2     = 0.00108262668
-J3     = -2.5326613168e-06
-EarthK = 398600.4418
-EarthR = 6378.1366
-MoonK  = 4902.79981
-SunK   = 132712442099.00002
-# Solar radiation pressure W/c at 1 AU in kg / (km * s^2) (~4.56e-6 N/m^2 = 4.56e-3 kg/(km*s^2))
-#WdivcC = 0.004561336
-WdivcC = 102037593062041.36
-rho0C  = 1300000000.0  # kg / km^3
-H0C    = 8.5           # km
+J2          = 0.00108262668
+J3          = -2.5326613168e-06
+# Unnormalized EGM96/EGM2008 degree-2, order-2 tesseral coefficients
+C22         = 1.57446037e-06
+S22         = -9.03803807e-07
+OMEGA_EARTH = 7.2921158553e-05  # rad / s
+
+EarthK      = 398600.4418
+EarthR      = 6378.1366
+MoonK       = 4902.79981
+SunK        = 132712442099.00002
+# Total solar power divided by c in kg * km / s^2 (radiation_pressure divides by r_sun^2)
+WdivcC      = 102037593062041.36
+rho0C       = 1300000000.0  # kg / km^3
+H0C         = 8.5           # km
+
+
+# -----------------------------------------------------------------------------------------------------
+@njit
+def J22_perturbation(
+    t0: float,
+    state: np.ndarray,
+    k: float,
+    R: float,
+    gmst0: float,
+    omega_earth: float = OMEGA_EARTH,
+    c22: float = C22,
+    s22: float = S22,
+) -> np.ndarray:
+    """Calculates Earth degree-2, order-2 tesseral (C22, S22) acceleration in GCRS (km/s^2)."""
+    x, y, z = state[0], state[1], state[2]
+    r2 = x * x + y * y + z * z
+    r = np.sqrt(r2)
+    r5 = r2 * r2 * r
+    r7 = r5 * r2
+
+    theta = gmst0 + omega_earth * t0
+    cos_t = np.cos(theta)
+    sin_t = np.sin(theta)
+
+    # Rotate inertial GCRS position into Earth-fixed frame
+    x_ef = cos_t * x + sin_t * y
+    y_ef = -sin_t * x + cos_t * y
+    z_ef = z
+
+    mu_r2 = 3.0 * k * (R * R)
+    x2_y2 = x_ef * x_ef - y_ef * y_ef
+    xy2 = 2.0 * x_ef * y_ef
+    tess_term = c22 * x2_y2 + s22 * xy2
+
+    # Gradient of U_22 = (3 * mu * R^2 / r^5) * (C22*(x^2 - y^2) + 2*S22*x*y)
+    ax_ef = mu_r2 * (
+        (2.0 * c22 * x_ef + 2.0 * s22 * y_ef) / r5 - 5.0 * x_ef * tess_term / r7
+    )
+    ay_ef = mu_r2 * (
+        (-2.0 * c22 * y_ef + 2.0 * s22 * x_ef) / r5 - 5.0 * y_ef * tess_term / r7
+    )
+    az_ef = mu_r2 * (-5.0 * z_ef * tess_term / r7)
+
+    # Rotate acceleration back to inertial GCRS frame
+    ax = cos_t * ax_ef - sin_t * ay_ef
+    ay = sin_t * ax_ef + cos_t * ay_ef
+    az = az_ef
+
+    return np.array([ax, ay, az])
 
 
 # -----------------------------------------------------------------------------------------------------
@@ -45,6 +100,8 @@ class perturbations:
         self.twobody = func_twobody
         self._atime1 = D1
         self._atime2 = D2
+        self._epoch = D1
+        self._gmst0 = self._compute_gmst(D1)
         self.moon_cache = None
         self.sun_cache = None
         self.C_R = C_R        # Used when SRP is active
@@ -52,11 +109,32 @@ class perturbations:
         self.C_D = C_D        # Used for atmospheric drag
         self.K = K
         self._buffer = BUFFER
-        self.set_dates(D1, D2)
+        self.set_dates(D1, D2, epoch=D1)
 
-    def set_dates(self, D1: astropy.time.Time, D2: astropy.time.Time):
+    @staticmethod
+    def _compute_gmst(epoch: astropy.time.Time) -> float:
+        if not isinstance(epoch, astropy.time.Time):
+            epoch = astropy.time.Time(epoch)
+        return float(epoch.sidereal_time("mean", "greenwich").to_value(u.rad))
+
+    def set_epoch(self, epoch: astropy.time.Time):
+        if not isinstance(epoch, astropy.time.Time):
+            epoch = astropy.time.Time(epoch)
+        self._epoch = epoch
+        self._gmst0 = self._compute_gmst(epoch)
+
+    def set_dates(
+        self,
+        D1: astropy.time.Time,
+        D2: astropy.time.Time,
+        epoch: astropy.time.Time = None,
+    ):
         self._atime1 = D1
         self._atime2 = D2
+        if epoch is not None:
+            self.set_epoch(epoch)
+        elif self._epoch is None:
+            self.set_epoch(D1)
         self.setSunCache(force_refresh=True)
         self.setMoonCache(force_refresh=True)
 
@@ -73,11 +151,21 @@ class perturbations:
     def clearJ2(self):
         self.forces.pop("j2", None)
 
+    def clearJ22(self):
+        self.forces.pop("j22", None)
+
     def clearJ3(self):
         self.forces.pop("j3", None)
 
     def addJ2(self):
         self.forces["j2"] = lambda t0, state, k: J2_perturbation(t0, state, k, J2, EarthR)
+
+    def addJ22(self, epoch: astropy.time.Time = None):
+        if epoch is not None:
+            self.set_epoch(epoch)
+        self.forces["j22"] = lambda t0, state, k: J22_perturbation(
+            t0, state, k, EarthR, self._gmst0
+        )
 
     def addJ3(self):
         self.forces["j3"] = lambda t0, state, k: J3_perturbation(t0, state, k, J3, EarthR)
@@ -85,32 +173,29 @@ class perturbations:
     def setSunCache(self, force_refresh: bool = False):
         if self.sun_cache is None or force_refresh:
             self.sun_cache = body_position.get_sun(
-                self._atime1, self._atime2 + self._buffer * u.day
+                self._atime1, self._atime2 + self._buffer * u.day, epoch=self._epoch
             )
 
     def setMoonCache(self, force_refresh: bool = False):
         if self.moon_cache is None or force_refresh:
             self.moon_cache = body_position.get_moon(
-                self._atime1, self._atime2 + self._buffer * u.day
+                self._atime1, self._atime2 + self._buffer * u.day, epoch=self._epoch
             )
 
     def addMoon(self):
         self.setMoonCache()
-        # Look up self.moon_cache dynamically so set_dates() updates are respected
         self.forces["moon"] = lambda t0, state, k: third_body(
             t0, state, k, MoonK, self.moon_cache
         )
 
     def addSun(self):
         self.setSunCache()
-        # Look up self.sun_cache dynamically so set_dates() updates are respected
         self.forces["sun"] = lambda t0, state, k: third_body(
             t0, state, k, SunK, self.sun_cache
         )
 
     def addSRP(self):
         self.setSunCache()
-        # radiation_pressure(t0, state, k, R, C_R, A_over_m, Wdivc_s, star)
         self.forces["srp"] = lambda t0, state, k: radiation_pressure(
             t0, state, k, EarthR, self.C_R, self.AoverM, WdivcC, self.sun_cache
         )
@@ -128,12 +213,13 @@ class perturbations:
         self.addMoon()
         self.addSun()
         self.addJ2()
+        self.addJ22()
         self.addJ3()
         self.addSRP()
         self.addAtmosphereExponential()
 
     def __call__(self, t0: float, state: np.ndarray) -> np.ndarray:
-        state = np.ascontiguousarray(state)
+        state = np.ascontiguousarray(state, dtype=np.float64)
         rv = self.twobody(t0, state, self.K)
         for name, force_fn in self.forces.items():
             try:
@@ -142,14 +228,3 @@ class perturbations:
                 logging.error("Error evaluating force '%s' at t0=%s: %s", name, t0, e)
                 raise
         return rv
-
-
-# -------------------------------------------------------------------------------------------------
-if __name__ == "__main__":
-    ST = astropy.time.Time.now()
-    ET = ST + 1 * u.day
-    P = perturbations(ST, ET)
-    FAKE_STATE = np.array([7000.0, 0.0, 0.0, 0.0, 7.5, 0.0], dtype=np.float64)
-    P.addAll()
-    for X in np.arange(0, P.max_offset, 60):
-        print(X, P(X, FAKE_STATE))
