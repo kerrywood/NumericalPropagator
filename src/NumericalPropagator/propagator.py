@@ -41,8 +41,8 @@ class propagator(NumericalPropagator.perturbations.perturbations):
         sv = np.asarray(sv, dtype=np.float64)
         offset_s = (dates - epoch).to_value(u.s)
 
-        # Ensure perturbation ephemerides cover the full window [min_date, max_date]
-        # AND stay anchored to epoch as t = 0
+        # Ensure perturbation ephemerides and GCRS->ITRS rotation cache cover
+        # [min_date, max_date] and stay anchored to epoch as t = 0
         min_date = min(epoch, dates.min())
         max_date = max(epoch, dates.max())
 
@@ -53,17 +53,7 @@ class propagator(NumericalPropagator.perturbations.perturbations):
         )
         if needs_reset:
             logging.info("Resetting perturbation range and anchoring t=0 to epoch %s", epoch.isot)
-            self._epoch = epoch
-            self.set_dates(min_date, max_date)
-            # Re-anchor Sun/Moon interpolators explicitly to epoch (t = 0)
-            if hasattr(self, "sun_cache") and self.sun_cache is not None:
-                self.sun_cache = NumericalPropagator.perturbations.body_position.get_sun(
-                    self._atime1, self._atime2 + self._buffer * u.day, epoch=epoch
-                )
-            if hasattr(self, "moon_cache") and self.moon_cache is not None:
-                self.moon_cache = NumericalPropagator.perturbations.body_position.get_moon(
-                    self._atime1, self._atime2 + self._buffer * u.day, epoch=epoch
-                )
+            self.set_dates(min_date, max_date, epoch=epoch)
 
         # Integrate from t = 0.0 (epoch) across the full span of requested offsets
         t_start = min(0.0, float(np.min(offset_s)))

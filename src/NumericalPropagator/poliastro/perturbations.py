@@ -11,7 +11,7 @@ def J2_perturbation(t0, state, k, J2, R):
 
     .. math::
 
-        \vec{p} = \frac{3}{2}\frac{J_{2}\mu R^{2}}{r^{4}}\left [\frac{x}{r}\left ( 5\frac{z^{2}}{r^{2}}-1 \right )\vec{i} + \frac{y}{r}\left ( 5\frac{z^{2}}{r^{2}}-1 \right )\vec{j} + \frac{z}{r}\left ( 5\frac{z^{2}}{r^{2}}-3 \right )\vec{k}\right]
+        ec{p} = rac{3}{2}rac{J_{2}\mu R^{2}}{r^{4}}\left [rac{x}{r}\left ( 5rac{z^{2}}{r^{2}}-1 ight )ec{i} + rac{y}{r}\left ( 5rac{z^{2}}{r^{2}}-1 ight )ec{j} + rac{z}{r}\left ( 5rac{z^{2}}{r^{2}}-3 ight )ec{k}ight]
 
     .. versionadded:: 0.9.0
 
@@ -35,22 +35,13 @@ def J2_perturbation(t0, state, k, J2, R):
 
     """
     x, y, z = state[:3]
-    r = norm( state[:3] )
-    # Factor: - (3/2) * J2 * mu * R^2 / r^5
+    r = norm(state[:3])
     factor = 1.5 * J2 * k * (R**2) / (r**5)
     z_r_sq = (z / r) ** 2
     ax = factor * x * (5.0 * z_r_sq - 1.0)
     ay = factor * y * (5.0 * z_r_sq - 1.0)
     az = factor * z * (5.0 * z_r_sq - 3.0)
     return np.array([ax, ay, az])
-
-    #r_vec = state[:3]
-    #r = norm(r_vec)
-    #factor = (3.0 / 2.0) * k * J2 * (R**2) / (r**5)
-    #a_x = 5.0 * r_vec[2] ** 2 / r**2 - 1
-    #a_y = 5.0 * r_vec[2] ** 2 / r**2 - 1
-    #a_z = 5.0 * r_vec[2] ** 2 / r**2 - 3
-    #return np.array([a_x, a_y, a_z]) * r_vec * factor
 
 
 @jit
@@ -90,14 +81,14 @@ def J3_perturbation(t0, state, k, J3, R):
 
 
 @jit
-def atmospheric_drag_exponential(t0, state, k, R, C_D, A_over_m, H0, rho0):
-    r"""Calculates atmospheric drag acceleration (km/s2).
+def atmospheric_drag_exponential(
+    t0, state, k, R, C_D, A_over_m, H0, rho0, omega_earth=7.2921158553e-05
+):
+    r"""Calculates atmospheric drag acceleration (km/s2) with a co-rotating atmosphere.
 
     .. math::
 
-        \vec{p} = -\frac{1}{2}\rho v_{rel}\left ( \frac{C_{d}A}{m} \right )\vec{v_{rel}}
-
-    .. versionadded:: 0.9.0
+        ec{p} = -rac{1}{2}ho v_{rel}\left ( rac{C_{d}A}{m} ight )ec{v_{rel}}
 
     Parameters
     ----------
@@ -117,23 +108,29 @@ def atmospheric_drag_exponential(t0, state, k, R, C_D, A_over_m, H0, rho0):
         Atmospheric scale height, (km)
     rho0 : float
         Exponent density pre-factor, (kg / km^3)
+    omega_earth : float, optional
+        Angular rotation rate of the attractor around +Z (rad/s). Defaults to Earth's rate.
 
     Notes
     -----
-    This function provides the acceleration due to atmospheric drag
-    using an overly-simplistic exponential atmosphere model. We follow
-    Howard Curtis, section 12.4
-    the atmospheric density model is rho(H) = rho0 x exp(-H / H0)
-
+    Accounts for atmospheric co-rotation via v_rel = v - omega x r.
     """
-    H = norm(state[:3])
+    x, y, z = state[0], state[1], state[2]
+    vx, vy, vz = state[3], state[4], state[5]
 
-    v_vec = state[3:]
-    v = norm(v_vec)
+    H = np.sqrt(x * x + y * y + z * z)
+
+    # Atmosphere velocity: omega x r = [-omega * y, omega * x, 0]
+    v_rel_x = vx + omega_earth * y
+    v_rel_y = vy - omega_earth * x
+    v_rel_z = vz
+
+    v_rel = np.sqrt(v_rel_x * v_rel_x + v_rel_y * v_rel_y + v_rel_z * v_rel_z)
     B = C_D * A_over_m
     rho = rho0 * np.exp(-(H - R) / H0)
 
-    return -(1.0 / 2.0) * rho * B * v * v_vec
+    factor = -0.5 * rho * B * v_rel
+    return np.array([factor * v_rel_x, factor * v_rel_y, factor * v_rel_z])
 
 
 @jit
@@ -142,7 +139,7 @@ def atmospheric_drag(t0, state, k, C_D, A_over_m, rho):
 
     .. math::
 
-        \vec{p} = -\frac{1}{2}\rho v_{rel}\left ( \frac{C_{d}A}{m} \right )\vec{v_{rel}}
+        ec{p} = -rac{1}{2}ho v_{rel}\left ( rac{C_{d}A}{m} ight )ec{v_{rel}}
 
     .. versionadded:: 1.14
 
@@ -179,7 +176,7 @@ def third_body(t0, state, k, k_third, perturbation_body):
 
     .. math::
 
-        \vec{p} = \mu_{m}\left ( \frac{\vec{r_{m/s}}}{r_{m/s}^3} - \frac{\vec{r_{m}}}{r_{m}^3} \right )
+        ec{p} = \mu_{m}\left ( rac{ec{r_{m/s}}}{r_{m/s}^3} - rac{ec{r_{m}}}{r_{m}^3} ight )
 
     Parameters
     ----------
@@ -214,7 +211,8 @@ def radiation_pressure(t0, state, k, R, C_R, A_over_m, Wdivc_s, star):
 
     .. math::
 
-        \vec{p} = -\nu \frac{S}{c} \left ( \frac{C_{r}A}{m} \right )\frac{\vec{r}}{r}
+        ec{p} = -
+u rac{S}{c} \left ( rac{C_{r}A}{m} ight )rac{ec{r}}{r}
 
     Parameters
     ----------

@@ -36,38 +36,65 @@ H0C         = 8.5           # km
 
 # -----------------------------------------------------------------------------------------------------
 @njit
-def J22_perturbation(
+def J2_perturbation_itrs(
     t0: float,
     state: np.ndarray,
     k: float,
     R: float,
-    gmst0: float,
-    omega_earth: float = OMEGA_EARTH,
+    R_gcrs2itrs: np.ndarray,
+    j2: float = J2,
+) -> np.ndarray:
+    """Calculates Earth J2 zonal acceleration in GCRS (km/s^2) via ITRS frame rotation."""
+    state_ef = np.empty(6, dtype=np.float64)
+    state_ef[:3] = R_gcrs2itrs @ state[:3]
+    state_ef[3:] = 0.0
+    a_ef = J2_perturbation(t0, state_ef, k, j2, R)
+    return R_gcrs2itrs.T @ a_ef
+
+
+@njit
+def J3_perturbation_itrs(
+    t0: float,
+    state: np.ndarray,
+    k: float,
+    R: float,
+    R_gcrs2itrs: np.ndarray,
+    j3: float = J3,
+) -> np.ndarray:
+    """Calculates Earth J3 zonal acceleration in GCRS (km/s^2) via ITRS frame rotation."""
+    state_ef = np.empty(6, dtype=np.float64)
+    state_ef[:3] = R_gcrs2itrs @ state[:3]
+    state_ef[3:] = 0.0
+    a_ef = J3_perturbation(t0, state_ef, k, j3, R)
+    return R_gcrs2itrs.T @ a_ef
+
+
+@njit
+def J22_perturbation(
+    state: np.ndarray,
+    k: float,
+    R: float,
+    R_gcrs2itrs: np.ndarray,
     c22: float = C22,
     s22: float = S22,
 ) -> np.ndarray:
     """Calculates Earth degree-2, order-2 tesseral (C22, S22) acceleration in GCRS (km/s^2)."""
-    x, y, z = state[0], state[1], state[2]
-    r2 = x * x + y * y + z * z
+    r_gcrs = state[:3]
+    r2 = r_gcrs[0] * r_gcrs[0] + r_gcrs[1] * r_gcrs[1] + r_gcrs[2] * r_gcrs[2]
     r = np.sqrt(r2)
     r5 = r2 * r2 * r
     r7 = r5 * r2
 
-    theta = gmst0 + omega_earth * t0
-    cos_t = np.cos(theta)
-    sin_t = np.sin(theta)
-
-    # Rotate inertial GCRS position into Earth-fixed frame
-    x_ef = cos_t * x + sin_t * y
-    y_ef = -sin_t * x + cos_t * y
-    z_ef = z
+    # Rotate inertial GCRS position into Earth-fixed ITRS frame
+    r_ef = R_gcrs2itrs @ r_gcrs
+    x_ef, y_ef, z_ef = r_ef[0], r_ef[1], r_ef[2]
 
     mu_r2 = 3.0 * k * (R * R)
     x2_y2 = x_ef * x_ef - y_ef * y_ef
     xy2 = 2.0 * x_ef * y_ef
     tess_term = c22 * x2_y2 + s22 * xy2
 
-    # Gradient of U_22 = (3 * mu * R^2 / r^5) * (C22*(x^2 - y^2) + 2*S22*x*y)
+    # Gradient of U_22 = (3 * mu * R^2 / r^5) * (C22*(x^2 - y^2) + 2*S22*x*y) in ITRS
     ax_ef = mu_r2 * (
         (2.0 * c22 * x_ef + 2.0 * s22 * y_ef) / r5 - 5.0 * x_ef * tess_term / r7
     )
@@ -76,12 +103,10 @@ def J22_perturbation(
     )
     az_ef = mu_r2 * (-5.0 * z_ef * tess_term / r7)
 
-    # Rotate acceleration back to inertial GCRS frame
-    ax = cos_t * ax_ef - sin_t * ay_ef
-    ay = sin_t * ax_ef + cos_t * ay_ef
-    az = az_ef
+    a_ef = np.array([ax_ef, ay_ef, az_ef])
 
-    return np.array([ax, ay, az])
+    # Rotate acceleration back to inertial GCRS frame via R^T
+    return R_gcrs2itrs.T @ a_ef
 
 
 # -----------------------------------------------------------------------------------------------------
@@ -104,6 +129,7 @@ class perturbations:
         self._gmst0 = self._compute_gmst(D1)
         self.moon_cache = None
         self.sun_cache = None
+        self.rot_cache = None
         self.C_R = C_R        # Used when SRP is active
         self.AoverM = AoverM  # Area-to-mass ratio in km^2 / kg
         self.C_D = C_D        # Used for atmospheric drag
@@ -137,6 +163,7 @@ class perturbations:
             self.set_epoch(D1)
         self.setSunCache(force_refresh=True)
         self.setMoonCache(force_refresh=True)
+        self.setRotCache(force_refresh=True)
 
     @property
     def max_offset(self) -> float:
@@ -158,28 +185,45 @@ class perturbations:
         self.forces.pop("j3", None)
 
     def addJ2(self):
-        self.forces["j2"] = lambda t0, state, k: J2_perturbation(t0, state, k, J2, EarthR)
+        self.setRotCache()
+        self.forces["j2"] = lambda t0, state, k: J2_perturbation_itrs(
+            t0, state, k, EarthR, self.rot_cache(t0), J2
+        )
 
-    def addJ22(self, epoch: astropy.time.Time = None):
-        if epoch is not None:
-            self.set_epoch(epoch)
+    def addJ22(self):
+        self.setRotCache()
         self.forces["j22"] = lambda t0, state, k: J22_perturbation(
-            t0, state, k, EarthR, self._gmst0
+            state, k, EarthR, self.rot_cache(t0)
         )
 
     def addJ3(self):
-        self.forces["j3"] = lambda t0, state, k: J3_perturbation(t0, state, k, J3, EarthR)
+        self.setRotCache()
+        self.forces["j3"] = lambda t0, state, k: J3_perturbation_itrs(
+            t0, state, k, EarthR, self.rot_cache(t0), J3
+        )
 
     def setSunCache(self, force_refresh: bool = False):
         if self.sun_cache is None or force_refresh:
             self.sun_cache = body_position.get_sun(
-                self._atime1, self._atime2 + self._buffer * u.day, epoch=self._epoch
+                self._atime1 - self._buffer * u.day,
+                self._atime2 + self._buffer * u.day,
+                epoch=self._epoch,
             )
 
     def setMoonCache(self, force_refresh: bool = False):
         if self.moon_cache is None or force_refresh:
             self.moon_cache = body_position.get_moon(
-                self._atime1, self._atime2 + self._buffer * u.day, epoch=self._epoch
+                self._atime1 - self._buffer * u.day,
+                self._atime2 + self._buffer * u.day,
+                epoch=self._epoch,
+            )
+
+    def setRotCache(self, force_refresh: bool = False):
+        if self.rot_cache is None or force_refresh:
+            self.rot_cache = body_position.get_gcrs_to_itrs(
+                self._atime1 - self._buffer * u.day,
+                self._atime2 + self._buffer * u.day,
+                epoch=self._epoch,
             )
 
     def addMoon(self):
@@ -206,7 +250,7 @@ class perturbations:
         if AoverM is not None:
             self.AoverM = AoverM
         self.forces["drag"] = lambda t0, state, k: atmospheric_drag_exponential(
-            t0, state, k, EarthR, self.C_D, self.AoverM, H0C, rho0C
+            t0, state, k, EarthR, self.C_D, self.AoverM, H0C, rho0C, OMEGA_EARTH
         )
 
     def addAll(self):
