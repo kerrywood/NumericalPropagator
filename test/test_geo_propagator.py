@@ -67,7 +67,7 @@ def run_geo_benchmark():
     prop.C_R = 1.3
     prop.AoverM = 2.0e-8  # 0.02 m^2/kg in km^2/kg
     prop.addJ2()
-    prop.addJ22(epoch=epoch)
+    prop.addJ22()
     prop.addJ3()
     prop.addMoon()
     prop.addSun()
