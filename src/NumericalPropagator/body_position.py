@@ -14,7 +14,7 @@ class body_position:
 
     Evaluates body positions in GCRS (km) relative to an explicit t = 0 reference
     epoch so that DOP853 sees a C2-continuous forcing function without step-rounding
-    discontinuities.
+    discontinuities. Exposes contiguous `(x_knots, coeffs)` arrays for `@njit` lookup.
     """
 
     def __init__(
@@ -57,6 +57,9 @@ class body_position:
         self.interp = scipy.interpolate.CubicSpline(
             self.offset_secs, self.eph, axis=1, extrapolate=False
         )
+        # Contiguous Numba-ready arrays: x_knots (N,), coeffs (4, N-1, 3)
+        self.x_knots = np.ascontiguousarray(self.interp.x, dtype=np.float64)
+        self.coeffs = np.ascontiguousarray(self.interp.c, dtype=np.float64)
 
         logging.info(
             "Initialized body_position: %d points, %.1fs spacing, range [%.1f, %.1f]s, func=%s",
@@ -83,6 +86,7 @@ class gcrs_to_itrs_rotator:
 
     Evaluates R(t) at offset t (seconds from epoch) using full IAU 2006/2000A
     precession, nutation, Earth rotation angle, and polar motion from Astropy.
+    Exposes contiguous `(x_knots, coeffs)` arrays for zero-overhead `@njit` lookup.
     """
 
     def __init__(
@@ -134,6 +138,9 @@ class gcrs_to_itrs_rotator:
         self.interp = scipy.interpolate.CubicSpline(
             self.offset_secs, R_grid, axis=2, extrapolate=False
         )
+        # Contiguous Numba-ready arrays: x_knots (N,), coeffs (4, N-1, 3, 3)
+        self.x_knots = np.ascontiguousarray(self.interp.x, dtype=np.float64)
+        self.coeffs = np.ascontiguousarray(self.interp.c, dtype=np.float64)
 
         logging.info(
             "Initialized gcrs_to_itrs_rotator: %d points, %.1fs spacing, range [%.1f, %.1f]s",
@@ -195,3 +202,4 @@ if __name__ == "__main__":
     moon = get_moon(ST, ET)
     rot = get_gcrs_to_itrs(ST, ET)
     print("Moon position at t=3600s (km):", moon(3600.0))
+    print("GCRS->ITRS at t=3600s:\n", rot(3600.0))

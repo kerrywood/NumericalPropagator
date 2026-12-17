@@ -6,34 +6,45 @@ from NumericalPropagator.poliastro.events import line_of_sight as line_of_sight_
 
 
 @jit
-def J2_perturbation(t0, state, k, J2, R):
-    r"""Calculates J2_perturbation acceleration (km/s2).
-
-    .. math::
-
-        ec{p} = rac{3}{2}rac{J_{2}\mu R^{2}}{r^{4}}\left [rac{x}{r}\left ( 5rac{z^{2}}{r^{2}}-1 ight )ec{i} + rac{y}{r}\left ( 5rac{z^{2}}{r^{2}}-1 ight )ec{j} + rac{z}{r}\left ( 5rac{z^{2}}{r^{2}}-3 ight )ec{k}ight]
-
-    .. versionadded:: 0.9.0
+def _eval_cubic_spline_3d(t0, x_knots, coeffs):
+    """
+    Evaluate a 1D-parameterized, 3-component SciPy CubicSpline inside @njit.
 
     Parameters
     ----------
     t0 : float
-        Current time (s)
-    state : numpy.ndarray
-        Six component state vector [x, y, z, vx, vy, vz] (km, km/s).
-    k : float
-        Standard Gravitational parameter. (km^3/s^2)
-    J2 : float
-        Oblateness factor
-    R : float
-        Attractor radius
-
-    Notes
-    -----
-    The J2 accounts for the oblateness of the attractor. The formula is given in
-    Howard Curtis, (12.30)
-
+        Evaluation offset (s).
+    x_knots : numpy.ndarray, shape (M,)
+        Spline breakpoints (sorted ascending).
+    coeffs : numpy.ndarray, shape (4, M - 1, 3)
+        Piecewise cubic coefficients from scipy.interpolate.CubicSpline.c
+        (where axis 0 is degree [3, 2, 1, 0], axis 1 is interval, axis 2 is [x, y, z]).
     """
+    n_intervals = x_knots.shape[0] - 1
+    if t0 < x_knots[0] or t0 > x_knots[n_intervals]:
+        raise ValueError("Spline evaluation time t0 is outside cached knot range.")
+
+    # Binary search for interval i such that x_knots[i] <= t0 <= x_knots[i + 1]
+    idx = np.searchsorted(x_knots, t0, side="right") - 1
+    if idx < 0:
+        idx = 0
+    elif idx >= n_intervals:
+        idx = n_intervals - 1
+
+    dt = t0 - x_knots[idx]
+    out = np.empty(3, dtype=np.float64)
+    for d in range(3):
+        c0 = coeffs[0, idx, d]
+        c1 = coeffs[1, idx, d]
+        c2 = coeffs[2, idx, d]
+        c3 = coeffs[3, idx, d]
+        out[d] = ((c0 * dt + c1) * dt + c2) * dt + c3
+    return out
+
+
+@jit
+def J2_perturbation(t0, state, k, J2, R):
+    r"""Calculates J2_perturbation acceleration (km/s2)."""
     x, y, z = state[:3]
     r = norm(state[:3])
     factor = 1.5 * J2 * k * (R**2) / (r**5)
@@ -46,28 +57,7 @@ def J2_perturbation(t0, state, k, J2, R):
 
 @jit
 def J3_perturbation(t0, state, k, J3, R):
-    r"""Calculates J3_perturbation acceleration (km/s2).
-
-    Parameters
-    ----------
-    t0 : float
-        Current time (s)
-    state : numpy.ndarray
-        Six component state vector [x, y, z, vx, vy, vz] (km, km/s).
-    k : float
-        Standard Gravitational parameter. (km^3/s^2)
-    J3 : float
-        Oblateness factor
-    R : float
-        Attractor radius
-
-    Notes
-    -----
-    The J3 accounts for the oblateness of the attractor. The formula is given in
-    Howard Curtis, problem 12.8
-    This perturbation has not been fully validated, see https://github.com/poliastro/poliastro/pull/398
-
-    """
+    r"""Calculates J3_perturbation acceleration (km/s2)."""
     r_vec = state[:3]
     r = norm(r_vec)
 
@@ -84,37 +74,7 @@ def J3_perturbation(t0, state, k, J3, R):
 def atmospheric_drag_exponential(
     t0, state, k, R, C_D, A_over_m, H0, rho0, omega_earth=7.2921158553e-05
 ):
-    r"""Calculates atmospheric drag acceleration (km/s2) with a co-rotating atmosphere.
-
-    .. math::
-
-        ec{p} = -rac{1}{2}ho v_{rel}\left ( rac{C_{d}A}{m} ight )ec{v_{rel}}
-
-    Parameters
-    ----------
-    t0 : float
-        Current time (s)
-    state : numpy.ndarray
-        Six component state vector [x, y, z, vx, vy, vz] (km, km/s).
-    k : float
-        Standard Gravitational parameter (km^3/s^2).
-    R : float
-        Radius of the attractor (km)
-    C_D : float
-        Dimensionless drag coefficient ()
-    A_over_m : float
-        Frontal area/mass of the spacecraft (km^2/kg)
-    H0 : float
-        Atmospheric scale height, (km)
-    rho0 : float
-        Exponent density pre-factor, (kg / km^3)
-    omega_earth : float, optional
-        Angular rotation rate of the attractor around +Z (rad/s). Defaults to Earth's rate.
-
-    Notes
-    -----
-    Accounts for atmospheric co-rotation via v_rel = v - omega x r.
-    """
+    r"""Calculates atmospheric drag acceleration (km/s2) with a co-rotating atmosphere."""
     x, y, z = state[0], state[1], state[2]
     vx, vy, vz = state[3], state[4], state[5]
 
@@ -135,35 +95,7 @@ def atmospheric_drag_exponential(
 
 @jit
 def atmospheric_drag(t0, state, k, C_D, A_over_m, rho):
-    r"""Calculates atmospheric drag acceleration (km/s2).
-
-    .. math::
-
-        ec{p} = -rac{1}{2}ho v_{rel}\left ( rac{C_{d}A}{m} ight )ec{v_{rel}}
-
-    .. versionadded:: 1.14
-
-    Parameters
-    ----------
-    t0 : float
-        Current time (s).
-    state : numpy.ndarray
-        Six component state vector [x, y, z, vx, vy, vz] (km, km/s).
-    k : float
-        Standard Gravitational parameter (km^3/s^2)
-    C_D : float
-        Dimensionless drag coefficient ()
-    A_over_m : float
-        Frontal area/mass of the spacecraft (km^2/kg)
-    rho : float
-        Air density at corresponding state (kg/km^3)
-
-    Notes
-    -----
-    This function provides the acceleration due to atmospheric drag, as
-    computed by a model from poliastro.earth.atmosphere
-
-    """
+    r"""Calculates atmospheric drag acceleration (km/s2)."""
     v_vec = state[3:]
     v = norm(v_vec)
     B = C_D * A_over_m
@@ -171,33 +103,33 @@ def atmospheric_drag(t0, state, k, C_D, A_over_m, rho):
     return -(1.0 / 2.0) * rho * B * v * v_vec
 
 
+@jit
+def third_body_fast(t0, state, k, k_third, x_knots, coeffs):
+    r"""Numba @njit third-body acceleration (km/s2) using pre-computed spline arrays."""
+    body_r = _eval_cubic_spline_3d(t0, x_knots, coeffs)
+    delta_r = body_r - state[:3]
+    d_norm = norm(delta_r)
+    b_norm = norm(body_r)
+    return (
+        k_third * delta_r / (d_norm * d_norm * d_norm)
+        - k_third * body_r / (b_norm * b_norm * b_norm)
+    )
+
+
+@jit
+def radiation_pressure_fast(t0, state, k, R, C_R, A_over_m, Wdivc_s, x_knots, coeffs):
+    r"""Numba @njit solar radiation pressure acceleration (km/s2) using pre-computed spline arrays."""
+    r_star = _eval_cubic_spline_3d(t0, x_knots, coeffs)
+    r_sat = state[:3]
+    r_star_norm = norm(r_star)
+    P_s = Wdivc_s / (r_star_norm * r_star_norm)
+
+    nu = 1.0 if line_of_sight_fast(r_sat, r_star, R) > 0.0 else 0.0
+    return -nu * P_s * (C_R * A_over_m) * r_star / r_star_norm
+
+
 def third_body(t0, state, k, k_third, perturbation_body):
-    r"""Calculate third body acceleration (km/s2).
-
-    .. math::
-
-        ec{p} = \mu_{m}\left ( rac{ec{r_{m/s}}}{r_{m/s}^3} - rac{ec{r_{m}}}{r_{m}^3} ight )
-
-    Parameters
-    ----------
-    t0 : float
-        Current time (s).
-    state : numpy.ndarray
-        Six component state vector [x, y, z, vx, vy, vz] (km, km/s).
-    k : float
-        Standard Gravitational parameter of the attractor (km^3/s^2).
-    k_third : float
-        Standard Gravitational parameter of the third body (km^3/s^2).
-    perturbation_body : callable
-        A callable object returning the position of the body that causes the perturbation
-        in the attractor frame.
-
-    Notes
-    -----
-    This formula is taken from Howard Curtis, section 12.10. As an example, a third body could be
-    the gravity from the Moon acting on a small satellite.
-
-    """
+    r"""Calculate third body acceleration (km/s2) from a Python callable."""
     body_r = perturbation_body(t0)
     delta_r = body_r - state[:3]
     return (
@@ -207,39 +139,7 @@ def third_body(t0, state, k, k_third, perturbation_body):
 
 
 def radiation_pressure(t0, state, k, R, C_R, A_over_m, Wdivc_s, star):
-    r"""Calculates radiation pressure acceleration (km/s2).
-
-    .. math::
-
-        ec{p} = -
-u rac{S}{c} \left ( rac{C_{r}A}{m} ight )rac{ec{r}}{r}
-
-    Parameters
-    ----------
-    t0 : float
-        Current time (s).
-    state : numpy.ndarray
-        Six component state vector [x, y, z, vx, vy, vz] (km, km/s).
-    k : float
-        Standard Gravitational parameter (km^3/s^2).
-    R : float
-        Radius of the attractor.
-    C_R : float
-        Dimensionless radiation pressure coefficient, 1 < C_R < 2 ().
-    A_over_m : float
-        Effective spacecraft area/mass of the spacecraft (km^2/kg).
-    Wdivc_s : float
-        Total star emitted power divided by the speed of light (kg km/s^2).
-    star : callable
-        A callable object returning the position of radiating star
-        in the attractor frame.
-
-    Notes
-    -----
-    This function provides the acceleration due to star light pressure. We follow
-    Howard Curtis, section 12.9
-
-    """
+    r"""Calculates radiation pressure acceleration (km/s2) from a Python callable."""
     r_star = star(t0)
     r_sat = state[:3]
     P_s = Wdivc_s / (norm(r_star) ** 2)

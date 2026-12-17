@@ -5,6 +5,17 @@ from NumericalPropagator.poliastro.linalg import norm
 from NumericalPropagator.poliastro.elements import coe_rotation_matrix, rv2coe
 from NumericalPropagator.poliastro.util import planetocentric_to_AltAz
 
+
+@jit
+def _clip_unit(val):
+    """Clamp a float to [-1.0, 1.0] to prevent NaN in arccos/arcsin due to rounding."""
+    if val > 1.0:
+        return 1.0
+    elif val < -1.0:
+        return -1.0
+    return val
+
+
 @jit
 def eclipse_function(k, u_, r_sec, R_sec, R_primary, umbra=True):
     """Calculates a continuous shadow function.
@@ -58,6 +69,7 @@ def eclipse_function(k, u_, r_sec, R_sec, R_primary, umbra=True):
 
     return shadow_function
 
+
 @jit
 def line_of_sight(r1, r2, R):
     """Calculates the line of sight condition between two position vectors, r1 and r2.
@@ -81,11 +93,16 @@ def line_of_sight(r1, r2, R):
     r1_norm = norm(r1)
     r2_norm = norm(r2)
 
-    theta = np.arccos((r1 @ r2) / r1_norm / r2_norm)
-    theta_1 = np.arccos(R / r1_norm)
-    theta_2 = np.arccos(R / r2_norm)
+    cos_theta = _clip_unit((r1 @ r2) / (r1_norm * r2_norm))
+    cos_theta_1 = _clip_unit(R / r1_norm)
+    cos_theta_2 = _clip_unit(R / r2_norm)
+
+    theta = np.arccos(cos_theta)
+    theta_1 = np.arccos(cos_theta_1)
+    theta_2 = np.arccos(cos_theta_2)
 
     return (theta_1 + theta_2) - theta
+
 
 @jit
 def elevation_function(k, u_, phi, theta, R, R_p, H):
@@ -128,7 +145,7 @@ def elevation_function(k, u_, phi, theta, R, R_p, H):
     rot_matrix = planetocentric_to_AltAz(theta, phi)
 
     new_rho = rot_matrix @ rho
-    new_rho = new_rho / np.linalg.norm(new_rho)
-    el = np.arcsin(new_rho[-1])
+    new_rho = new_rho / norm(new_rho)
+    el = np.arcsin(_clip_unit(new_rho[-1]))
 
     return el
